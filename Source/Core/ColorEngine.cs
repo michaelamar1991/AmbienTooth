@@ -13,10 +13,41 @@ public readonly record struct Rgb(byte R, byte G, byte B)
         new byte[]{0x7E, legacy ? (byte)0x00 : (byte)0x07, 0x05, 0x03, R, G, B, legacy ? (byte)0x00 : (byte)0x10, 0xEF};
 }
 
-public enum ScreenZone { Whole, Left, Right }
+public enum ScreenZone { Whole, Left, Right, TopLeft, TopRight, BottomLeft, BottomRight }
+
+public enum LightLayout { Same, Sides, Corners }
+
+public readonly record struct FrameColors(Rgb One,Rgb Two,Rgb Three,Rgb Four)
+{
+    public const int Slots=4;
+    public Rgb this[int slot]=>slot switch
+    {
+        0=>One, 1=>Two, 2=>Three, 3=>Four, _=>throw new ArgumentOutOfRangeException(nameof(slot))
+    };
+}
 
 public static class ColorEngine
 {
+    public static FrameColors ChooseFrame(ReadOnlySpan<byte> frame,int width,int height,bool edges,int brightness,LightLayout layout)
+    {
+        if(layout==LightLayout.Same)
+        {
+            var color=Choose(frame,width,height,edges,brightness);
+            return new(color,color,color,color);
+        }
+        if(layout==LightLayout.Sides)
+        {
+            var left=Choose(frame,width,height,edges,brightness,ScreenZone.Left);
+            var right=Choose(frame,width,height,edges,brightness,ScreenZone.Right);
+            return new(left,right,left,right);
+        }
+        if(layout!=LightLayout.Corners)throw new ArgumentOutOfRangeException(nameof(layout));
+        return new(
+            Choose(frame,width,height,edges,brightness,ScreenZone.TopLeft),
+            Choose(frame,width,height,edges,brightness,ScreenZone.TopRight),
+            Choose(frame,width,height,edges,brightness,ScreenZone.BottomLeft),
+            Choose(frame,width,height,edges,brightness,ScreenZone.BottomRight));
+    }
     // Sample an already-resized BGRX frame. Exclude the outside row/column as
     // overlays or screen borders are often concentrated there.
     public static Rgb Choose(ReadOnlySpan<byte> frame, int width, int height, bool edges, int brightness, ScreenZone zone=ScreenZone.Whole)
@@ -34,10 +65,15 @@ public static class ColorEngine
         double r=0,g=0,b=0, w=0, lights=0;
         int active=0, total=0;
         int xedge = width/5, yedge = Math.Max(1,(bottom-top)/5);
-        for(int y=top;y<bottom;y++)
+        bool left=zone is ScreenZone.Left or ScreenZone.TopLeft or ScreenZone.BottomLeft;
+        bool right=zone is ScreenZone.Right or ScreenZone.TopRight or ScreenZone.BottomRight;
+        int middle=(top+bottom)/2;
+        int start=zone is ScreenZone.BottomLeft or ScreenZone.BottomRight?middle:top;
+        int end=zone is ScreenZone.TopLeft or ScreenZone.TopRight?middle:bottom;
+        for(int y=start;y<end;y++)
         for(int x=xpad;x<width-xpad;x++)
         {
-            if ((zone==ScreenZone.Left && x>=width/2) || (zone==ScreenZone.Right && x<width/2)) continue;
+            if ((left && x>=width/2) || (right && x<width/2)) continue;
             if (edges && x>=xedge && x<width-xedge && y>=top+yedge && y<bottom-yedge) continue;
             int i=(y*width+x)*4;
             int pxR=frame[i+2], pxG=frame[i+1], pxB=frame[i];

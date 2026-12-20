@@ -10,7 +10,8 @@ public sealed record SavedStrip(ulong Address,int AddressType,string Name,bool H
 }
 
 public sealed record StartupProfile(string Display, SavedStrip First, SavedStrip? Second,
-                                    bool Legacy, bool Edges, bool Split, int Brightness, int FadeMs)
+                                    bool Legacy, bool Edges, bool Split, int Brightness, int FadeMs,
+                                    SavedStrip? Third=null,SavedStrip? Fourth=null,LightLayout? Layout=null)
 {
     public static StartupProfile? Read(string text)
     {
@@ -21,8 +22,15 @@ public sealed record StartupProfile(string Display, SavedStrip First, SavedStrip
         }
         catch(JsonException) { return null; }
     }
+    public LightLayout Mapping=>Layout??(Split?LightLayout.Sides:LightLayout.Same);
+    public SavedStrip?[] GetSlots()=>[First,Second,Third,Fourth];
+    private bool ValidLights()
+    {
+        var selected=GetSlots().OfType<SavedStrip>().ToArray();
+        return selected.All(x=>x.IsValid)&&selected.Select(x=>x.Address).Distinct().Count()==selected.Length;
+    }
     public bool IsValid=>!string.IsNullOrWhiteSpace(Display)&&Display.Length<=120&& First?.IsValid==true &&
-        (Second is null||(Second.IsValid&&Second.Address!=First!.Address)) &&
+        Enum.IsDefined(Mapping) && ValidLights() &&
         Brightness is >=0 and <=100 && FadeMs is >=100 and <=1500;
     public string Encode()=>JsonSerializer.Serialize(this);
     public static string BuildRunCommand(string exe)
