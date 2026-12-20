@@ -23,7 +23,7 @@ internal sealed class ScreenGrab : IDisposable
     public static bool ScreenSaverRunning() =>
         SystemParametersInfo(SpiGetScreenSaverRunning,0,out int running,0)&&running!=0;
 
-    public (Rgb First,Rgb Second) Read(Rectangle bounds,bool edges,int light,bool split)
+    public FrameColors Read(Rectangle bounds,bool edges,int light,LightLayout layout)
     {
         using var target=Graphics.FromImage(tiny);
         var source=GetDC(IntPtr.Zero);
@@ -47,13 +47,7 @@ internal sealed class ScreenGrab : IDisposable
             for(int y=0;y<H;y++) Marshal.Copy(IntPtr.Add(bitmapData.Scan0,y*bitmapData.Stride),pixels,y*W*4,W*4);
         }
         finally {tiny.UnlockBits(bitmapData);}
-        if(!split)
-        {
-            var all=ColorEngine.Choose(pixels,W,H,edges,light);
-            return (all,all);
-        }
-        return (ColorEngine.Choose(pixels,W,H,edges,light,ScreenZone.Left),
-                ColorEngine.Choose(pixels,W,H,edges,light,ScreenZone.Right));
+        return ColorEngine.ChooseFrame(pixels,W,H,edges,light,layout);
     }
     public void Dispose()=>tiny.Dispose();
 }

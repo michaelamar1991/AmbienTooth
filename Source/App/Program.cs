@@ -53,17 +53,18 @@ internal sealed class AmbientForm : Form
     private static readonly Color Muted=Color.FromArgb(172,182,201);
     private static readonly Color Accent=Color.FromArgb(95,232,210);
 
-    private readonly ComboBox monitors=new(), devices=new(), second=new(), zone=new(), mode=new(), protocol=new();
-    private readonly Button scan=new(), findMore=new(), refresh=new(), test=new(), test2=new(), start=new(), preview=new(), stop=new();
+    private readonly ComboBox monitors=new(),zone=new(),mode=new(),protocol=new();
+    private readonly ComboBox[] lights=[new(),new(),new(),new()];
+    private readonly Button scan=new(),findMore=new(),refresh=new(),start=new(),preview=new(),stop=new();
+    private readonly Button[] tests=[new(),new(),new(),new()];
     private readonly NumericUpDown light=new(), fade=new();
     private readonly Button enableBoot=new(), disableBoot=new();
     private readonly Label bootLabel=new();
     private bool registered;
     private readonly Dictionary<ulong,DeviceKind> verifiedProfiles=new();
-    private readonly Panel swatch=new(),swatchRight=new();
+    private readonly Panel[] swatches=[new(),new(),new(),new()];
     private readonly Label swatchText=new(), status=new(), connectionStatus=new();
     private readonly ToolTip diagnostics=new();
-    private string lastLightError="";
     private CancellationTokenSource? running;
     private readonly NotifyIcon tray;
     private readonly ContextMenuStrip trayMenu=new();
@@ -76,7 +77,7 @@ internal sealed class AmbientForm : Form
         Text="AmbienTooth | Screen lighting";
         BackColor=Background; ForeColor=Ink;
         Font=new("Segoe UI",10f);
-        ClientSize=new(728,632); MinimumSize=new(744,670);
+        ClientSize=new(744,684); MinimumSize=new(760,720);
         AutoScaleMode=AutoScaleMode.Dpi;
         StartPosition=FormStartPosition.CenterScreen;
         using(var iconFile=typeof(AmbientForm).Assembly.GetManifestResourceStream("LotusAmbient.TrayIcon")
@@ -103,11 +104,13 @@ internal sealed class AmbientForm : Form
         FormClosed+=(_,_)=>{
             tray.Visible=false; tray.Dispose(); trayMenu.Dispose(); trayIcon.Dispose(); diagnostics.Dispose();
         };
-        var root=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new(22,15,22,14),ColumnCount=3,RowCount=13};
+        var root=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
+            Padding=new(22,15,22,14),ColumnCount=3,RowCount=15};
+        AutoScroll=true;
         root.ColumnStyles.Add(new(SizeType.Absolute,145));
         root.ColumnStyles.Add(new(SizeType.Percent,100));
         root.ColumnStyles.Add(new(SizeType.Absolute,100));
-        foreach(int h in new[]{76,30,41,41,41,39,39,39,46,48,46,76,24})
+        foreach(int h in new[]{70,27,39,38,38,38,38,38,38,38,44,46,44,90,24})
             root.RowStyles.Add(new(SizeType.Absolute,h));
         Controls.Add(root);
         var hero=new Panel{Dock=DockStyle.Fill,Margin=new(0,0,0,8)};
@@ -124,42 +127,56 @@ internal sealed class AmbientForm : Form
         hero.Controls.Add(new Label{Text="SCREEN LIGHTING  /  BLUETOOTH LE",Font=new("Segoe UI",8,FontStyle.Bold),
             Location=new(74,42),AutoSize=true,ForeColor=Accent,BackColor=Color.Transparent});
         AddFull(hero,0);
-        AddFull(new Label{Text="Match your display to up to two RGB strips or bulbs.",
+        AddFull(new Label{Text="Match your display to up to four Bluetooth RGB lights.",
             ForeColor=Muted,Dock=DockStyle.Fill},1);
-        SetCombo(monitors,"Display"); SetCombo(devices,"Light 1");
-        SetCombo(second,"Light 2"); second.Items.Add("No second light");second.SelectedIndex=0;
-        SetCombo(zone,"Color mapping");zone.Items.AddRange(["Same color on both","Light 1 left · light 2 right"]);zone.SelectedIndex=0;
+        SetCombo(monitors,"Display");
+        for(int i=0;i<lights.Length;i++)
+        {
+            int slot=i;
+            SetCombo(lights[i],$"Light {i+1}");
+            if(i>0){lights[i].Items.Add("Not used");lights[i].SelectedIndex=0;}
+            SetButton(tests[i],$"Test {i+1}");
+            tests[i].AccessibleName=$"Test light {i+1}";
+            tests[i].Click+=async (_,_)=>await Run(ct=>Test(lights[slot].SelectedItem as Strip,ct));
+            lights[i].SelectedIndexChanged+=(_,_)=>UpdateButtons();
+            Row(i==0?"Light 1":$"Light {i+1} (optional)",lights[i],3+i,tests[i]);
+        }
+        SetCombo(zone,"Color mapping");
+        zone.Items.AddRange(["Same color on all","Left / right · 1 & 3 left, 2 & 4 right",
+            "Four corners · top-left, top-right, bottom-left, bottom-right"]);
+        zone.SelectedIndex=0;
         SetCombo(mode,"Sample"); mode.Items.AddRange(["Screen edges","Whole scene"]); mode.SelectedIndex=0;
         SetCombo(protocol,"Bluetooth protocol"); protocol.Items.AddRange(["Lotus Lantern (standard)","ELK compatible (legacy)"]); protocol.SelectedIndex=0;
 
         Row("Display",monitors,2,refresh);
-        Row("Light 1",devices,3,scan);
-        Row("Light 2 (optional)",second,4,findMore);
-        Row("Color mapping",zone,5);
-        Row("Sample region",mode,6);
-        Row("Lotus command",protocol,7);
+        Row("Color mapping",zone,7);
+        Row("Sample region",mode,8);
+        Row("Lotus command",protocol,9);
 
         var settings=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true,Margin=new(0),Padding=new(0,5,0,0)};
         settings.Controls.Add(new Label{Text="Output %",AutoSize=true,Margin=new(0,7,8,0)});
         SetNumber(light,"Brightness percentage",0,100,60,5); settings.Controls.Add(light);
         settings.Controls.Add(new Label{Text="Fade ms",AutoSize=true,Margin=new(20,7,8,0)});
         SetNumber(fade,"Fade in milliseconds",100,1500,450,50); settings.Controls.Add(fade);
-        settings.Controls.Add(swatch);
-        swatch.BackColor=Color.Black; swatch.Width=36; swatch.Height=26; swatch.Margin=new(18,3,0,0);
-        swatchRight.BackColor=Color.Black; swatchRight.Width=36; swatchRight.Height=26;
-        swatchRight.Margin=new(4,3,0,0);swatchRight.Visible=false;
-        settings.Controls.Add(swatchRight);
+        for(int i=0;i<swatches.Length;i++)
+        {
+            var chip=swatches[i];
+            chip.BackColor=Color.Black;chip.Width=28;chip.Height=26;
+            chip.Margin=new(i==0?18:4,3,0,0);chip.Visible=i==0;
+            settings.Controls.Add(chip);
+            diagnostics.SetToolTip(chip,$"Color for slot {i+1}");
+        }
         swatchText.Text="#000000"; swatchText.ForeColor=Muted; swatchText.AutoSize=true; swatchText.Margin=new(6,7,0,0);
         settings.Controls.Add(swatchText);
-        AddFull(settings,8);
+        AddFull(settings,10);
         var actions=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,Margin=new(0,2,0,0)};
-        foreach(var b in new[]{preview,test,test2,start,stop}){b.Width=105;actions.Controls.Add(b);}
-        AddFull(actions,9);
+        foreach(var b in new[]{scan,findMore,preview,start,stop}){b.Width=105;actions.Controls.Add(b);}
+        AddFull(actions,11);
         status.Text="Turn on the strip, then scan. Preview works without Bluetooth.";
         status.ForeColor=Ink; status.Dock=DockStyle.Fill;
         status.TextAlign=ContentAlignment.MiddleLeft; status.Padding=new(10,0,10,0);
         connectionStatus.ForeColor=Accent; connectionStatus.Dock=DockStyle.Bottom;
-        connectionStatus.Height=31; connectionStatus.Padding=new(10,0,10,0);
+        connectionStatus.Height=44; connectionStatus.Padding=new(10,0,10,0);
         connectionStatus.TextAlign=ContentAlignment.MiddleLeft;
         var health=new Panel{Dock=DockStyle.Fill,Margin=new(0,3,0,3),BackColor=Surface};
         health.Controls.Add(status);
@@ -168,16 +185,14 @@ internal sealed class AmbientForm : Form
         enableBoot.Width=178; disableBoot.Width=122;
         bootLabel.ForeColor=Muted; bootLabel.AutoSize=true;bootLabel.Margin=new(8,10,0,0);
         foreach(var c in new Control[]{enableBoot,disableBoot,bootLabel})boot.Controls.Add(c);
-        AddFull(boot,10);
-        AddFull(health,11);
-        AddFull(new Label{Text="LOCAL ONLY  ·  ONE COLOR PER LIGHT  ·  MINIMIZE TO TRAY", ForeColor=Muted,Dock=DockStyle.Fill,Font=new("Segoe UI",8.5f)},12);
+        AddFull(boot,12);
+        AddFull(health,13);
+        AddFull(new Label{Text="LOCAL ONLY  ·  ONE COLOR PER LIGHT  ·  MINIMIZE TO TRAY", ForeColor=Muted,Dock=DockStyle.Fill,Font=new("Segoe UI",8.5f)},14);
 
         SetButton(refresh,"Refresh");
         SetButton(scan,"Scan");
         SetButton(findMore,"Find more");
         SetButton(preview,"Preview only");
-        SetButton(test,"Test light 1");
-        SetButton(test2,"Test light 2");
         SetButton(start,"Start sync",true);
         SetButton(stop,"Stop");
         SetButton(enableBoot,"Save & enable startup");
@@ -188,12 +203,8 @@ internal sealed class AmbientForm : Form
         scan.Click+=async (_,_)=>await Run(ct=>Scan(ct,false));
         findMore.Click+=async (_,_)=>await Run(ct=>Scan(ct,true));
         preview.Click+=async (_,_)=>await Run(ct=>Stream(false,ct));
-        test.Click+=async (_,_)=>await Run(ct=>Test(devices.SelectedItem as Strip,ct));
-        test2.Click+=async (_,_)=>await Run(ct=>Test(second.SelectedItem as Strip,ct));
         start.Click+=async (_,_)=>await Run(ct=>Stream(true,ct));
         stop.Click+=(_,_)=>running?.Cancel();
-        devices.SelectedIndexChanged+=(_,_)=>UpdateButtons();
-        second.SelectedIndexChanged+=(_,_)=>UpdateButtons();
         monitors.SelectedIndexChanged+=(_,_)=>UpdateButtons();
         FormClosing+=(_,e)=>{if(running is not null){e.Cancel=true;closing=true;running.Cancel();}};
         RefreshMonitors();
@@ -255,16 +266,9 @@ internal sealed class AmbientForm : Form
         var p=StartupSettings.Read();
         if(p is null) return false;
         static Strip Restore(SavedStrip p)=>new(p.Address,(Windows.Devices.Bluetooth.BluetoothAddressType)p.AddressType,p.Name,0,p.Protocol);
-        var d=Restore(p.First);
-        devices.Items.Add(d);
-        devices.SelectedItem=d;
-        second.Items.Add(d);
-        if(p.Second is not null)
-        {
-            var extra=Restore(p.Second);
-            devices.Items.Add(extra);second.Items.Add(extra);second.SelectedItem=extra;
-        }
-        zone.SelectedIndex=p.Split?1:0;
+        var saved=p.GetSlots().Select(x=>x is null?null:Restore(x)).ToArray();
+        PopulateLights(saved.OfType<Strip>(),saved);
+        zone.SelectedIndex=(int)p.Mapping;
         mode.SelectedIndex=p.Edges?0:1;
         protocol.SelectedIndex=p.Legacy?1:0;
         light.Value=p.Brightness;
@@ -282,15 +286,15 @@ internal sealed class AmbientForm : Form
         {
             if(enable)
             {
-                if(devices.SelectedItem is not Strip d || monitors.SelectedItem is not MonitorChoice m)
-                    throw new ArgumentException("Choose your strip and display first.");
-                static SavedStrip Save(Strip x)=>new(x.Address,(int)x.AddressType,x.Name,x.Kind==DeviceKind.HiLighting,x.Kind);
-                var extra=second.SelectedItem as Strip;
-                d=ForSync(d);
-                if(extra is not null)extra=ForSync(extra);
-                if(extra?.Address==d.Address) throw new ArgumentException("Select different devices for strip 1 and strip 2.");
-                StartupSettings.Enable(new(m.Device,Save(d),extra is null?null:Save(extra),
-                    protocol.SelectedIndex==1,mode.SelectedIndex==0,zone.SelectedIndex==1,(int)light.Value,(int)fade.Value));
+                if(monitors.SelectedItem is not MonitorChoice m)
+                    throw new ArgumentException("Choose your display first.");
+                var chosen=SelectedLights();
+                var saved=chosen.Select(x=>x is null?null:
+                    new SavedStrip(x.Address,(int)x.AddressType,x.Name,x.Kind==DeviceKind.HiLighting,x.Kind)).ToArray();
+                var mapping=(LightLayout)zone.SelectedIndex;
+                StartupSettings.Enable(new(m.Device,saved[0]!,saved[1],
+                    protocol.SelectedIndex==1,mode.SelectedIndex==0,mapping==LightLayout.Sides,
+                    (int)light.Value,(int)fade.Value,saved[2],saved[3],mapping));
                 registered=true;
                 Say("Saved. Sync starts minimized at your next Windows sign-in.");
             }
@@ -361,11 +365,14 @@ internal sealed class AmbientForm : Form
     private void UpdateButtons()
     {
         bool busy=running is not null;
-        scan.Enabled=findMore.Enabled=refresh.Enabled=monitors.Enabled=devices.Enabled=second.Enabled=zone.Enabled=protocol.Enabled=!busy;
+        scan.Enabled=findMore.Enabled=refresh.Enabled=monitors.Enabled=zone.Enabled=mode.Enabled=protocol.Enabled=!busy;
         preview.Enabled=!busy&&monitors.SelectedItem is not null;
-        test.Enabled=!busy&&devices.SelectedItem is Strip;
-        test2.Enabled=!busy&&second.SelectedItem is Strip;
-        start.Enabled=test.Enabled&&preview.Enabled;
+        for(int i=0;i<lights.Length;i++)
+        {
+            lights[i].Enabled=!busy;
+            tests[i].Enabled=!busy&&lights[i].SelectedItem is Strip;
+        }
+        start.Enabled=tests[0].Enabled&&preview.Enabled;
         stop.Enabled=busy;
         trayStop.Enabled=busy;
         tray.Text=busy?"AmbienTooth • active":"AmbienTooth • idle";
@@ -377,11 +384,22 @@ internal sealed class AmbientForm : Form
     {
         if(status.Text!=s){status.Text=s;diagnostics.SetToolTip(status,s);}
     }
-    private void ShowRgb(Rgb c)
+    private void ShowRgb(Rgb c)=>ShowColors(new(c,c,c,c),LightLayout.Same);
+
+    private void ShowColors(FrameColors frame,LightLayout layout)
     {
-        swatch.BackColor=Color.FromArgb(c.R,c.G,c.B);
-        swatchRight.Visible=false;
-        swatchText.Text=$"#{c.R:X2}{c.G:X2}{c.B:X2}";
+        int count=layout switch{LightLayout.Same=>1,LightLayout.Sides=>2,_=>4};
+        var text=new string[count];
+        for(int i=0;i<swatches.Length;i++)
+        {
+            var chip=swatches[i];
+            chip.Visible=i<count;
+            if(i>=count)continue;
+            var c=frame[i];
+            chip.BackColor=Color.FromArgb(c.R,c.G,c.B);
+            text[i]=$"#{c.R:X2}{c.G:X2}{c.B:X2}";
+        }
+        swatchText.Text=string.Join("  ",text);
     }
     private async Task Run(Func<CancellationToken,Task> step)
     {
@@ -402,27 +420,48 @@ internal sealed class AmbientForm : Form
             if(closing) Close();
         }
     }
+    private void PopulateLights(IEnumerable<Strip> discovered,IReadOnlyList<Strip?> before)
+    {
+        var merged=discovered.Concat(before.OfType<Strip>()).DistinctBy(d=>d.Address).ToArray();
+        for(int i=0;i<lights.Length;i++)
+        {
+            var list=lights[i];
+            list.BeginUpdate();
+            try
+            {
+                list.Items.Clear();
+                if(i>0)list.Items.Add("Not used");
+                list.Items.AddRange(merged);
+                int found=Array.FindIndex(merged,x=>x.Address==before[i]?.Address);
+                list.SelectedIndex=found<0?(i==0?-1:0):found+(i==0?0:1);
+            }
+            finally{list.EndUpdate();}
+        }
+    }
+
+    private Strip?[] SelectedLights()
+    {
+        var chosen=lights.Select(c=>c.SelectedItem as Strip).ToArray();
+        if(chosen[0] is null)throw new IOException("Choose Light 1 first.");
+        var addresses=chosen.OfType<Strip>().Select(x=>x.Address).ToArray();
+        if(addresses.Distinct().Count()!=addresses.Length)throw new IOException("Select a different controller for each light.");
+        return chosen.Select(x=>x is null?null:ForSync(x)).ToArray();
+    }
+
     private async Task Scan(CancellationToken ct,bool expanded)
     {
-        var before=devices.SelectedItem as Strip;
-        var before2=second.SelectedItem as Strip;
-        devices.Items.Clear(); second.Items.Clear();second.Items.Add("No second light");second.SelectedIndex=0;
+        var before=lights.Select(c=>c.SelectedItem as Strip).ToArray();
         Say(expanded?"Looking for all nearby BLE devices for 12 seconds…":"Scanning for known lighting controllers…");
-        foreach(var d in await BluetoothLink.Scan(ct,expanded))
+        var found=await BluetoothLink.Scan(ct,expanded);
+        PopulateLights(found,before);
+        if(found.Count==0)
         {
-            devices.Items.Add(d);second.Items.Add(d);
-            if(d.Address==before?.Address) devices.SelectedItem=d;
-            if(d.Address==before2?.Address) second.SelectedItem=d;
-        }
-        if(devices.Items.Count==0)
-        {
-            Say("No compatible broadcast found. Turn on the strip, close Lotus Lantern on iPhone and scan again.");
+            Say("No lights found. Turn them on, close their phone apps, and scan again.");
             return;
         }
-        // Even one device is not picked automatically; the user selects the target.
-        int count=devices.Items.OfType<Strip>().Count(d=>!d.Unverified);
+        int count=found.Count(d=>!d.Unverified);
         Say(expanded
-            ? $"{devices.Items.Count} nearby devices ({count} recognized). Test only lights you own."
+            ? $"{found.Count} nearby devices ({count} recognized). Test only lights you own."
             : $"{count} recognized controllers. If a light is missing, choose Find more.");
     }
     private async Task Test(Strip? d,CancellationToken ct)
@@ -472,34 +511,24 @@ internal sealed class AmbientForm : Form
     private async Task Stream(bool useBluetooth,CancellationToken ct,bool boot=false)
     {
         if(monitors.SelectedItem is not MonitorChoice monitor) return;
-        var selection=devices.SelectedItem as Strip;
-        var extra=second.SelectedItem as Strip;
-        if(useBluetooth)
-        {
-            if(selection is null)return;
-            if(extra?.Address==selection.Address)throw new IOException("Select a different controller for each light.");
-            selection=ForSync(selection);
-            if(extra is not null)extra=ForSync(extra);
-        }
-        bool split=zone.SelectedIndex==1&&extra is not null;
+        var chosen=useBluetooth?SelectedLights():new Strip?[FrameColors.Slots];
+        var layout=(LightLayout)zone.SelectedIndex;
         bool legacy=protocol.SelectedIndex==1;
         using var session=CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token=session.Token;
-        var first=useBluetooth?new RecoveringLight<BluetoothLink>():null;
-        var outputRight=useBluetooth&&extra is not null?new RecoveringLight<BluetoothLink>():null;
-        var firstState=new LightState(LightPhase.Waiting);
-        var secondState=new LightState(LightPhase.Waiting);
+        var outputs=new RecoveringLight<BluetoothLink>?[FrameColors.Slots];
+        var states=new LightState[FrameColors.Slots];
+        var errors=new string?[FrameColors.Slots];
         var recovery=new CaptureRecovery();
-        lastLightError="";
-        async Task DriveOutput(RecoveringLight<BluetoothLink> output,Strip device,bool isSecond)
+        async Task DriveOutput(RecoveringLight<BluetoothLink> output,Strip device,int slot)
         {
             try
             {
                 await output.Run(t=>BluetoothLink.Connect(device,t),(link,rgb,t)=>link.Send(rgb,legacy,t),
                     update=>{
-                        if(isSecond)secondState=update;else firstState=update;
+                        states[slot]=update;
                         if(update.Phase is LightPhase.Retrying or LightPhase.Unsupported)
-                            lastLightError=$"{device.Name}: {update.Detail}";
+                            errors[slot]=$"Light {slot+1} ({device.Name}): {update.Detail}";
                         ShowHealth();
                     },token);
             }
@@ -511,21 +540,28 @@ internal sealed class AmbientForm : Form
             if(!useBluetooth)return;
             static string LabelFor(LightState state)=>state.Phase switch
             {
-                LightPhase.Waiting=>"waiting for display", LightPhase.Connecting=>"connecting",
-                LightPhase.Active=>"syncing", LightPhase.Retrying=>"retrying",
-                _=>"unsupported profile"
+                LightPhase.Waiting=>"waiting", LightPhase.Connecting=>"connecting",
+                LightPhase.Active=>"syncing", LightPhase.Retrying=>"retrying", _=>"unsupported"
             };
-            var health=$"Light 1: {LabelFor(firstState)}"+(outputRight is null?"":$"     Light 2: {LabelFor(secondState)}");
+            var entries=Enumerable.Range(0,chosen.Length).Where(i=>chosen[i] is not null)
+                .Select(i=>$"Light {i+1}: {LabelFor(states[i])}").ToArray();
+            var health=string.Join("     ",entries.Take(2));
+            if(entries.Length>2)health+=Environment.NewLine+string.Join("     ",entries.Skip(2));
             if(connectionStatus.Text!=health)connectionStatus.Text=health;
-            var detail=lastLightError.Length==0?health:lastLightError;
+            var detail=errors.Any(e=>e is not null)?string.Join(Environment.NewLine,errors.OfType<string>()):health;
             if(diagnostics.GetToolTip(connectionStatus)!=detail)diagnostics.SetToolTip(connectionStatus,detail);
             tray.Text=recovery.IsPaused?"AmbienTooth • waiting for display":
-                firstState.Phase==LightPhase.Retrying||(outputRight is not null&&secondState.Phase==LightPhase.Retrying)
-                ?"AmbienTooth • reconnecting":"AmbienTooth • sync enabled";
+                states.Any(x=>x.Phase==LightPhase.Retrying)?"AmbienTooth • reconnecting":"AmbienTooth • sync enabled";
         }
         ScreenGrab? capture=null;
-        var output1=first is null?Task.CompletedTask:DriveOutput(first,selection!,false);
-        var output2=outputRight is null?Task.CompletedTask:DriveOutput(outputRight,extra!,true);
+        var tasks=new List<Task>(FrameColors.Slots);
+        for(int i=0;i<chosen.Length;i++)
+        {
+            if(chosen[i] is not Strip d)continue;
+            var output=new RecoveringLight<BluetoothLink>();
+            outputs[i]=output;
+            tasks.Add(DriveOutput(output,d,i));
+        }
         const string previewText="Preview only. No commands are sent to your lights.";
         const string activeText="Screen sync enabled. You can minimize to tray.";
         try
@@ -536,11 +572,11 @@ internal sealed class AmbientForm : Form
                 await Task.Delay(TimeSpan.FromSeconds(5),token);
             }
             Say(useBluetooth?activeText:previewText);
-            var smoother=new Fade(); var smoother2=new Fade();
+            Fade[] fades=[new(),new(),new(),new()];
             var watch=Stopwatch.StartNew();
             Rectangle bounds=Rectangle.Empty;
             double now=0,last=0,lastDisplayCheck=0;
-            (Rgb First,Rgb Second) ReadFrame()
+            FrameColors ReadFrame()
             {
                 if(recovery.IsPaused||bounds.IsEmpty||now-lastDisplayCheck>=2)
                 {
@@ -549,7 +585,7 @@ internal sealed class AmbientForm : Form
                     bounds=current.Bounds;
                     lastDisplayCheck=now;
                 }
-                return (capture??=new ScreenGrab()).Read(bounds,mode.SelectedIndex==0,(int)light.Value,split);
+                return (capture??=new ScreenGrab()).Read(bounds,mode.SelectedIndex==0,(int)light.Value,layout);
             }
             while(true)
             {
@@ -558,7 +594,7 @@ internal sealed class AmbientForm : Form
                 var (state,frame)=recovery.Poll(ScreenGrab.ScreenSaverRunning(),ReadFrame,token);
                 if(state is CaptureState.Paused or CaptureState.Waiting)
                 {
-                    first?.Frame(null);outputRight?.Frame(null);
+                    foreach(var output in outputs)output?.Frame(null);
                     capture?.Dispose();capture=null;
                     if(state==CaptureState.Paused)
                     {
@@ -571,18 +607,11 @@ internal sealed class AmbientForm : Form
                 bool resumed=state==CaptureState.Resumed;
                 if(resumed){Say(useBluetooth?activeText:previewText);ShowHealth();}
                 double elapsed=resumed?Math.Min(now-last,0.125):now-last;
-                var c=smoother.Apply(frame.First,elapsed,(int)fade.Value);
-                var c2=smoother2.Apply(frame.Second,elapsed,(int)fade.Value);
+                Rgb Smooth(int i)=>fades[i].Apply(frame[i],elapsed,(int)fade.Value);
+                var colors=new FrameColors(Smooth(0),Smooth(1),Smooth(2),Smooth(3));
                 last=now;
-                if(split)
-                {
-                    swatch.BackColor=Color.FromArgb(c.R,c.G,c.B);
-                    swatchRight.BackColor=Color.FromArgb(c2.R,c2.G,c2.B);
-                    swatchRight.Visible=true;
-                    swatchText.Text=$"L #{c.R:X2}{c.G:X2}{c.B:X2}  R #{c2.R:X2}{c2.G:X2}{c2.B:X2}";
-                }
-                else ShowRgb(c);
-                first?.Frame(c);outputRight?.Frame(c2);
+                ShowColors(colors,layout);
+                for(int i=0;i<outputs.Length;i++)outputs[i]?.Frame(colors[i]);
                 await Task.Delay(125,token);
             }
         }
@@ -590,7 +619,7 @@ internal sealed class AmbientForm : Form
         {
             session.Cancel();
             capture?.Dispose();
-            await Task.WhenAll(output1,output2);
+            await Task.WhenAll(tasks);
         }
     }
 

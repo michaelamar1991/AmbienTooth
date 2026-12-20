@@ -170,6 +170,63 @@ using(var quit=new CancellationTokenSource())
 }
 Console.WriteLine($"{tests} checks passed including Bluetooth recovery and saved profile migration");
 
+var tl=new Rgb(230,30,10); var tr=new Rgb(0,180,0);
+var bl=new Rgb(15,30,210); var br=new Rgb(180,0,130);
+var quadrants=Image((x,y)=>y<H/2?(x<W/2?tl:tr):(x<W/2?bl:br));
+var expected=new FrameColors(tl,tr,bl,br);
+Check(ColorEngine.ChooseFrame(quadrants,W,H,false,100,LightLayout.Corners)==expected,
+    "four slots get top left, top right, bottom left, bottom right");
+Check(ColorEngine.ChooseFrame(quadrants,W,H,true,100,LightLayout.Corners)==expected,
+    "edge sampling stays inside each corner");
+var sideFrame=ColorEngine.ChooseFrame(halves,W,H,true,100,LightLayout.Sides);
+Check(sideFrame==new FrameColors(orange,edge,orange,edge),"slots 1 and 3 left, 2 and 4 right");
+Check(ColorEngine.ChooseFrame(halves,W,H,true,100,LightLayout.Sides)[1]==edge,"old second light stays right");
+Check(ColorEngine.ChooseFrame(Image((_,_)=>orange),W,H,true,100,LightLayout.Same)==new FrameColors(orange,orange,orange,orange),
+    "same color available for all four outputs");
+var four=saved with
+{
+    Third=new SavedStrip(3,1,"Third light",false,DeviceKind.Triones),
+    Fourth=new SavedStrip(4,1,"Fourth light",false,DeviceKind.LedBlue),
+    Layout=LightLayout.Corners
+};
+var fourLoaded=StartupProfile.Read(four.Encode());
+Check(fourLoaded==four&&fourLoaded?.GetSlots()[3]?.Protocol==DeviceKind.LedBlue,"four lights saved and restored");
+Check(StartupProfile.Read((four with {Fourth=four.First}).Encode()) is null,"duplicate first/fourth address rejected");
+Check(StartupProfile.Read((four with {Third=four.Second}).Encode()) is null,"duplicate optional addresses rejected");
+Check(StartupProfile.Read((four with {Third=four.Fourth}).Encode()) is null,"duplicate third/fourth address rejected");
+Check(StartupProfile.Read((four with {Layout=(LightLayout)99}).Encode()) is null,"invalid four-light layout rejected");
+Check(StartupProfile.Read((four with {Second=null,Third=null}).Encode())?.GetSlots()[3]?.Address==4,
+    "optional holes do not shift the fourth light's zone");
+Check(StartupProfile.Read(saved.Encode())?.Mapping==LightLayout.Sides,"v0.7 split profile loads as left/right");
+
+using(var stopFour=new CancellationTokenSource(TimeSpan.FromSeconds(2)))
+{
+    var outputs=Enumerable.Range(0,4).Select(_=>new RecoveringLight<FakeLink>()).ToArray();
+    var sent=outputs.Select(_=>new TaskCompletionSource<Rgb>(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+    var retrying=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var gate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var attempts=0;
+    var runningFour=outputs.Select((output,i)=>{
+        output.Frame(expected[i]);
+        return output.Run(_=>{
+            if(i==2&&++attempts==1)throw new IOException("third device removed");
+            return Task.FromResult(new FakeLink(i));
+        },(_,color,_)=>{sent[i].TrySetResult(color);return Task.CompletedTask;},
+        state=>{if(i==2&&state.Phase==LightPhase.Retrying)retrying.TrySetResult();},stopFour.Token,
+        (delay,t)=>i==2&&delay>=TimeSpan.FromSeconds(1)?gate.Task.WaitAsync(t):Task.Delay(delay,t));
+    }).ToArray();
+    await retrying.Task.WaitAsync(stopFour.Token);
+    var working=await Task.WhenAll(sent[0].Task,sent[1].Task,sent[3].Task).WaitAsync(stopFour.Token);
+    Check(working.SequenceEqual(new[]{tl,tr,br})&&!sent[2].Task.IsCompleted,"three lights keep output while the fourth is offline");
+    outputs[2].Frame(orange);
+    gate.SetResult();
+    Check(await sent[2].Task.WaitAsync(stopFour.Token)==orange,"reconnected fourth output takes latest color");
+    stopFour.Cancel();
+    try{await Task.WhenAll(runningFour);}catch(OperationCanceledException) when(stopFour.IsCancellationRequested){}
+    Check(runningFour.All(t=>t.IsCanceled),"stop cancels four independent workers");
+}
+Console.WriteLine($"{tests} checks passed including four outputs and zone mapping");
+
 sealed class FakeLink(int id):IDisposable
 {
     public int Id=>id;

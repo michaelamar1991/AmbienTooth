@@ -7,7 +7,7 @@
   <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
   <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   <ApplicationIcon>AmbienTooth.ico</ApplicationIcon>
-  <Version>0.7.0</Version>
+  <Version>0.8.0</Version>
   <Product>AmbienTooth</Product><Description>Bluetooth screen lighting for Windows</Description>
  </PropertyGroup>
  <ItemGroup><EmbeddedResource Include="AmbienTooth.ico" LogicalName="LotusAmbient.TrayIcon" /><ProjectReference Include="../Core/Core.csproj" /></ItemGroup>
